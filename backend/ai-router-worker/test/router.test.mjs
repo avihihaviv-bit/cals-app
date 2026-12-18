@@ -294,3 +294,43 @@ test('OpenRouter: only free models, never paid ones', () => {
   const paid = planTargets({ capability: 'text', tier: 'balanced', messages: [], stream: false }, { ...env, OPENROUTER_ALLOW_PAID: 'true' }, new RouterState());
   assert.ok(paid.some((t) => t.model === 'openai/gpt-4o'));
 });
+
+test('Cloudflare Workers AI (REST): per-account URL, token, vision models only for images', async () => {
+  const env = { ...ENV, AI_PROVIDER_ORDER: 'cloudflare', GEMINI_API_KEYS: '', GROQ_API_KEYS: '', OPENROUTER_API_KEYS: '', CLOUDFLARE_ACCOUNT_ID: 'acc123', CLOUDFLARE_API_TOKENS: 'cf_TOKEN_A' };
+  const f = mockFetch((url, body) => openaiOk('{"items":[]}', body.model));
+  const out = await routeRequest(imageReq, env, new RouterState(), deps(f));
+  assert.equal(out.provider, 'cloudflare');
+  assert.equal(f.calls[0].url, 'https://api.cloudflare.com/client/v4/accounts/acc123/ai/v1/chat/completions');
+  assert.equal(f.calls[0].headers.authorization, 'Bearer cf_TOKEN_A');
+  assert.match(f.calls[0].body.model, /llama-4|vision/);
+  // "account:token" entries for several accounts
+  const f2 = mockFetch((url, body) => openaiOk('x', body.model));
+  await routeRequest(textReq, { ...env, CLOUDFLARE_ACCOUNT_ID: '', CLOUDFLARE_API_TOKENS: 'acc9:cf_TOKEN_B' }, new RouterState(), deps(f2));
+  assert.match(f2.calls[0].url, /accounts\/acc9\//);
+  assert.equal(f2.calls[0].headers.authorization, 'Bearer cf_TOKEN_B');
+});
+
+test('Cloudflare Workers AI binding: no token, no HTTP; daily limit hands over to the next provider', async () => {
+  const runs = [];
+  let limited = false;
+  const AI = { run: async (model, input) => { runs.push({ model, input }); if (limited) throw new Error('3036: Account limited: you have used up your daily free allocation of 10,000 neurons'); return { response: 'from workers ai' }; } };
+  const env = { ...ENV, GEMINI_API_KEYS: '', GROQ_API_KEYS: '', AI_PROVIDER_ORDER: 'cloudflare,openrouter', AI };
+  const f = mockFetch(() => openaiOk('from openrouter'));
+  const state = new RouterState();
+  const out = await routeRequest(textReq, env, state, deps(f));
+  assert.equal(out.text, 'from workers ai');
+  assert.equal(out.provider, 'cloudflare');
+  assert.equal(f.calls.length, 0, 'binding needs no HTTP call');
+  assert.equal(runs[0].input.messages.at(-1).content, 'hello');
+  limited = true;
+  const out2 = await routeRequest(textReq, env, state, deps(f));
+  assert.equal(out2.provider, 'openrouter');
+  const cd = Object.entries(state.s.cooldowns).find(([id]) => id.includes('built-in Workers AI'));
+  assert.equal(cd?.[1].reason, 'daily limit');
+});
+
+test('Default order has all four providers', () => {
+  const env = { ...ENV, AI_PROVIDER_ORDER: undefined, CLOUDFLARE_ACCOUNT_ID: 'a', CLOUDFLARE_API_TOKENS: 't' };
+  const targets = planTargets({ capability: 'text', tier: 'balanced', messages: [], stream: false }, env, new RouterState());
+  assert.deepEqual([...new Set(targets.map((t) => t.provider))], ['gemini', 'groq', 'cloudflare', 'openrouter']);
+});

@@ -27,7 +27,7 @@ export function getAiAccessKey(): string | null {
     const raw = JSON.parse(localStorage.getItem('nutrition-ai-router') ?? 'null');
     if (raw?.url && raw?.token) return ROUTER_ONLY;
     const dev = JSON.parse(localStorage.getItem('nutrition-ai-provider-keys') ?? 'null');
-    return dev && (dev.groq || dev.openrouter || dev.geminiExtra) ? ROUTER_ONLY : null;
+    return dev && (dev.groq || dev.openrouter || dev.geminiExtra || dev.cloudflare) ? ROUTER_ONLY : null;
   } catch {
     return null;
   }

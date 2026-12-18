@@ -6,8 +6,9 @@ import { Chip } from '@/components/ui/Chip';
 import { getGeminiKey } from '@/utils/geminiKey';
 import { getDeviceProviders, getRouterConfig, setDeviceProviders, testDeviceProvider, type ProviderName } from '@/services/aiRouter';
 
-const PROVIDERS: { name: ProviderName; label: string; field: 'geminiExtra' | 'groq' | 'openrouter'; placeholder: string; link: string; linkLabel: string }[] = [
+const PROVIDERS: { name: ProviderName; label: string; field: 'geminiExtra' | 'groq' | 'openrouter' | 'cloudflare'; placeholder: string; link: string; linkLabel: string }[] = [
   { name: 'groq', label: 'Groq', field: 'groq', placeholder: 'gsk_… (one key per line)', link: 'https://console.groq.com/keys', linkLabel: 'console.groq.com/keys' },
+  { name: 'cloudflare', label: 'Cloudflare Workers AI', field: 'cloudflare', placeholder: 'API token (one per line)', link: 'https://dash.cloudflare.com/profile/api-tokens', linkLabel: 'dash.cloudflare.com' },
   { name: 'openrouter', label: 'OpenRouter (optional)', field: 'openrouter', placeholder: 'sk-or-… (one key per line)', link: 'https://openrouter.ai/keys', linkLabel: 'openrouter.ai/keys' },
   { name: 'gemini', label: 'More Gemini keys', field: 'geminiExtra', placeholder: 'AIza… (optional, one per line)', link: 'https://aistudio.google.com/apikey', linkLabel: 'aistudio.google.com/apikey' },
 ];
@@ -45,7 +46,7 @@ export function DeviceProvidersCard() {
         <Layers size={15} className="text-primary-600" /> More AI companies (no server needed)
       </p>
       <p className="mt-0.5 text-xs text-muted">
-        Add free keys from Groq and OpenRouter: when Gemini runs out (or is busy) the next company answers by itself. Photos only go to models that can see
+        Add free keys from Groq, Cloudflare and OpenRouter: when Gemini runs out (or is busy) the next company answers by itself. Photos only go to models that can see
         images. Keys stay only on this phone and are sent only to that company — never in the app&apos;s code or in backups.
         {hasServer && ' The AI server above is used first; these are its backup.'}
         {' '}Groq and Gemini have a real free tier. OpenRouter is optional: the app only ever uses its models marked free, and never a paid one.
@@ -53,7 +54,8 @@ export function DeviceProvidersCard() {
 
       {PROVIDERS.map((prov) => {
         const result = tests[prov.name];
-        const canTest = prov.name === 'gemini' ? !!getGeminiKey() || keyCount(p.geminiExtra) > 0 : keyCount(p[prov.field]) > 0;
+        const canTest =
+          prov.name === 'gemini' ? !!getGeminiKey() || keyCount(p.geminiExtra) > 0 : prov.name === 'cloudflare' ? keyCount(p.cloudflare) > 0 && (!!p.cloudflareAccount.trim() || p.cloudflare.includes(':')) : keyCount(p[prov.field]) > 0;
         return (
           <div key={prov.name} className="mt-3">
             <div className="flex items-center justify-between">
@@ -64,6 +66,17 @@ export function DeviceProvidersCard() {
                 {prov.linkLabel}
               </a>
             </div>
+            {prov.name === 'cloudflare' && (
+              <input
+                value={p.cloudflareAccount}
+                onChange={(e) => setP({ ...p, cloudflareAccount: e.target.value })}
+                placeholder="Account ID (dash.cloudflare.com → Workers AI)"
+                aria-label="Cloudflare account ID"
+                dir="ltr"
+                autoComplete="off"
+                className="input mt-1 w-full py-2 font-mono text-xs"
+              />
+            )}
             <textarea
               id={`keys-${prov.name}`}
               value={p[prov.field]}
@@ -92,9 +105,9 @@ export function DeviceProvidersCard() {
 
       <p className="mt-3 text-xs font-semibold text-fg">Try first</p>
       <div className="mt-1 flex flex-wrap gap-1.5">
-        {(['gemini', 'groq', 'openrouter'] as ProviderName[]).map((name) => (
+        {(['gemini', 'groq', 'cloudflare', 'openrouter'] as ProviderName[]).map((name) => (
           <Chip key={name} selected={p.primary === name} onClick={() => setP({ ...p, primary: name })}>
-            {name === 'gemini' ? 'Gemini (most accurate for food)' : name === 'groq' ? 'Groq (fastest)' : 'OpenRouter'}
+            {name === 'gemini' ? 'Gemini (most accurate for food)' : name === 'groq' ? 'Groq (fastest)' : name === 'cloudflare' ? 'Cloudflare' : 'OpenRouter'}
           </Chip>
         ))}
       </div>

@@ -13,7 +13,8 @@ const DEVICE_KEYS = 'nutrition-ai-provider-keys';
 const DEVICE_STATE = 'nutrition-ai-router-state';
 const GEMINI_DEVICE_KEY = 'nutrition-ai-gemini-key';
 
-export type ProviderName = 'gemini' | 'groq' | 'openrouter';
+export type ProviderName = 'gemini' | 'groq' | 'cloudflare' | 'openrouter';
+const ALL_PROVIDERS: ProviderName[] = ['gemini', 'groq', 'cloudflare', 'openrouter'];
 
 /**
  * Extra provider keys kept on this device (for when there's no server). They
@@ -24,6 +25,9 @@ export interface DeviceProviders {
   geminiExtra: string;
   groq: string;
   openrouter: string;
+  /** Cloudflare Workers AI: account ID + API token(s). */
+  cloudflareAccount: string;
+  cloudflare: string;
   primary: ProviderName;
 }
 
@@ -35,24 +39,29 @@ export function getDeviceProviders(): DeviceProviders {
         geminiExtra: String(raw.geminiExtra ?? ''),
         groq: String(raw.groq ?? ''),
         openrouter: String(raw.openrouter ?? ''),
-        primary: ['gemini', 'groq', 'openrouter'].includes(raw.primary) ? raw.primary : 'gemini',
+        cloudflareAccount: String(raw.cloudflareAccount ?? ''),
+        cloudflare: String(raw.cloudflare ?? ''),
+        primary: ALL_PROVIDERS.includes(raw.primary) ? raw.primary : 'gemini',
       };
     }
   } catch {
     /* ignore */
   }
-  return { geminiExtra: '', groq: '', openrouter: '', primary: 'gemini' };
+  return { geminiExtra: '', groq: '', openrouter: '', cloudflareAccount: '', cloudflare: '', primary: 'gemini' };
 }
 
 export function setDeviceProviders(p: DeviceProviders) {
   const clean = (v: string) => v.split(/[\s,]+/).filter(Boolean).join('\n');
-  localStorage.setItem(DEVICE_KEYS, JSON.stringify({ geminiExtra: clean(p.geminiExtra), groq: clean(p.groq), openrouter: clean(p.openrouter), primary: p.primary }));
+  localStorage.setItem(
+    DEVICE_KEYS,
+    JSON.stringify({ geminiExtra: clean(p.geminiExtra), groq: clean(p.groq), openrouter: clean(p.openrouter), cloudflareAccount: p.cloudflareAccount.trim(), cloudflare: clean(p.cloudflare), primary: p.primary }),
+  );
 }
 
 /** Several providers set up on this device (more than just the one Gemini key). */
 export function isDeviceRouterConfigured(): boolean {
   const p = getDeviceProviders();
-  return !!(p.groq.trim() || p.openrouter.trim() || p.geminiExtra.trim());
+  return !!(p.groq.trim() || p.openrouter.trim() || p.geminiExtra.trim() || p.cloudflare.trim());
 }
 
 function deviceEnv(only?: ProviderName): RouterEnv {
@@ -63,12 +72,14 @@ function deviceEnv(only?: ProviderName): RouterEnv {
   } catch {
     /* ignore */
   }
-  const order = [p.primary, ...(['gemini', 'groq', 'openrouter'] as ProviderName[]).filter((x) => x !== p.primary)];
+  const order = [p.primary, ...ALL_PROVIDERS.filter((x) => x !== p.primary)];
   const env: RouterEnv = {
     AI_PROVIDER_ORDER: (only ? [only] : order).join(','),
     GEMINI_API_KEYS: [gemini, p.geminiExtra].filter(Boolean).join(','),
     GROQ_API_KEYS: p.groq,
     OPENROUTER_API_KEYS: p.openrouter,
+    CLOUDFLARE_ACCOUNT_ID: p.cloudflareAccount,
+    CLOUDFLARE_API_TOKENS: p.cloudflare,
   };
   return env;
 }
@@ -114,7 +125,7 @@ async function deviceGenerate(req: RouterRequest): Promise<RouterAnswer> {
 /** Sends a tiny test question to one provider — each key on its own, so a bad key is pointed out. */
 export async function testDeviceProvider(name: ProviderName): Promise<{ ok: boolean; text: string }> {
   const base = deviceEnv(name);
-  const varName = { gemini: 'GEMINI_API_KEYS', groq: 'GROQ_API_KEYS', openrouter: 'OPENROUTER_API_KEYS' }[name];
+  const varName = { gemini: 'GEMINI_API_KEYS', groq: 'GROQ_API_KEYS', cloudflare: 'CLOUDFLARE_API_TOKENS', openrouter: 'OPENROUTER_API_KEYS' }[name];
   const keys = String(base[varName] ?? '').split(/[\s,]+/).filter(Boolean);
   if (keys.length === 0) return { ok: false, text: 'No key entered.' };
   const why: Record<string, string> = {

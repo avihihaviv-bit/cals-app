@@ -7,12 +7,17 @@ compatibility_date = "2025-01-01"
 #   wrangler secret put GEMINI_API_KEYS
 #   wrangler secret put GROQ_API_KEYS
 #   wrangler secret put OPENROUTER_API_KEYS
+#   (Cloudflare Workers AI needs no key inside the Worker — see [ai] below)
 
 [vars]
-AI_PROVIDER_ORDER = "gemini,groq,openrouter"
+AI_PROVIDER_ORDER = "gemini,groq,cloudflare,openrouter"
 ALLOWED_ORIGINS = "https://avihihaviv-bit.github.io"
 
 # Optional: keeps cooldowns + usage stats across restarts.
 # [[kv_namespaces]]
 # binding = "ROUTER_STATE"
 # id = "<your KV namespace id>"
+
+# Cloudflare Workers AI, free daily allowance, no token needed:
+[ai]
+binding = "AI"

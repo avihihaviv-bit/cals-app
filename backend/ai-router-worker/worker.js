@@ -9,9 +9,10 @@
  *
  * Provider API keys live ONLY here, as Worker secrets:
  *   GEMINI_API_KEYS, GROQ_API_KEYS, OPENROUTER_API_KEYS   (comma/newline separated)
+ *   Cloudflare Workers AI: an "AI" binding (no key), or CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKENS
  *   ROUTER_ACCESS_TOKEN                                     (the app's password for this Worker)
  * Optional plain variables:
- *   AI_PROVIDER_ORDER = "gemini,groq,openrouter"          (primary first, then backups)
+ *   AI_PROVIDER_ORDER = "gemini,groq,cloudflare,openrouter" (primary first, then backups)
  *   ALLOWED_ORIGINS   = "https://you.github.io"           (CORS; comma separated)
  *   <PROVIDER>_MODELS_FAST / _BALANCED / _BEST / _VISION   (override model lists, comma separated)
  *   MAX_ATTEMPTS (default 10), REQUEST_DEADLINE_MS (default 55000)
@@ -40,6 +41,7 @@ function splitList(v) {
 }
 
 function fingerprint(provider, index, key) {
+  if (key === '__binding__') return `${provider}#${index + 1} (built-in Workers AI)`;
   return `${provider}#${index + 1} …${String(key).slice(-4)}`;
 }
 
@@ -335,7 +337,63 @@ async function discoverOpenRouter(env, fetchImpl) {
   }
 }
 
-export const PROVIDERS = { gemini, groq, openrouter };
+// Cloudflare Workers AI. Two ways in:
+//  - inside the Worker, an "AI" binding (Settings → Bindings → Workers AI): no token needed;
+//  - anywhere, the REST API with CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKENS
+//    (a token per line; "accountId:token" also works for several accounts).
+const CF_BINDING = '__binding__';
+function cfAccountAndToken(key, env) {
+  const i = key.indexOf(':');
+  return i > 0 ? [key.slice(0, i), key.slice(i + 1)] : [env.CLOUDFLARE_ACCOUNT_ID || '', key];
+}
+const cloudflareBase = openAICompatible({
+  name: 'cloudflare',
+  envPrefix: 'CLOUDFLARE',
+  keysVar: 'CLOUDFLARE_API_TOKENS',
+  baseUrl: '', // per account, set in request()
+  defaults: {
+    fast: ['@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'],
+    balanced: ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/openai/gpt-oss-120b'],
+    best: ['@cf/openai/gpt-oss-120b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'],
+    vision: ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/meta/llama-3.2-11b-vision-instruct'],
+  },
+  isVisionModel: (m) => /llama-4|vision/i.test(m),
+});
+const cloudflare = {
+  ...cloudflareBase,
+  keys(env) {
+    const tokens = splitList(env.CLOUDFLARE_API_TOKENS).filter((k) => k.includes(':') || env.CLOUDFLARE_ACCOUNT_ID);
+    return env.AI && typeof env.AI.run === 'function' ? [CF_BINDING, ...tokens] : tokens;
+  },
+  request(req, model, key, opts, env = {}) {
+    const built = cloudflareBase.request(req, model, key, opts);
+    const [account, token] = cfAccountAndToken(key, env);
+    built.url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/v1/chat/completions`;
+    built.init.headers.authorization = `Bearer ${token}`;
+    return built;
+  },
+  /** The Workers AI binding: no HTTP, no token — answer wrapped to look like the REST reply. */
+  async invoke(req, model, key, opts, env) {
+    if (key !== CF_BINDING) return null;
+    const { init } = cloudflareBase.request({ ...req, stream: false }, model, 'binding', opts);
+    const body = JSON.parse(init.body);
+    try {
+      const out = await env.AI.run(model, { messages: body.messages, max_tokens: body.max_tokens, temperature: body.temperature, ...(body.response_format ? { response_format: body.response_format } : {}) });
+      const text = typeof out?.response === 'string' ? out.response : typeof out?.response === 'object' ? JSON.stringify(out.response) : (out?.choices?.[0]?.message?.content ?? '');
+      if (req.stream) {
+        const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`;
+        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return new Response(JSON.stringify({ model, choices: [{ message: { content: text }, finish_reason: 'stop' }] }), { status: 200 });
+    } catch (err) {
+      const msg = String(err?.message ?? err);
+      const status = /daily|allocation|neurons|limit|exceeded|capacity|3036|3040/i.test(msg) ? 429 : /not found|no such model|5007/i.test(msg) ? 404 : /input|invalid|5006/i.test(msg) ? 400 : 500;
+      return new Response(JSON.stringify({ error: { message: /daily|allocation|neurons/i.test(msg) ? `${msg} (per day)` : msg } }), { status });
+    }
+  },
+};
+
+export const PROVIDERS = { gemini, groq, cloudflare, openrouter };
 
 // ---------------------------------------------------------------- state (cooldowns, usage, logs)
 
@@ -412,12 +470,13 @@ export class RouterError extends Error {
 }
 
 function keysFor(adapter, env) {
+  if (typeof adapter.keys === 'function') return adapter.keys(env);
   return splitList(env[adapter.keysVar]);
 }
 
 function providerOrder(env) {
-  const order = splitList(env.AI_PROVIDER_ORDER || 'gemini,groq,openrouter').filter((p) => PROVIDERS[p]);
-  return order.length ? order : ['gemini', 'groq', 'openrouter'];
+  const order = splitList(env.AI_PROVIDER_ORDER || 'gemini,groq,cloudflare,openrouter').filter((p) => PROVIDERS[p]);
+  return order.length ? order : ['gemini', 'groq', 'cloudflare', 'openrouter'];
 }
 
 /** Every (provider, key, model) that can handle this request, in preference order. */
@@ -530,11 +589,11 @@ export async function routeRequest(rawBody, env, state, deps = {}) {
       if (attempts.length >= maxAttempts || Date.now() > deadline) break;
       const started = Date.now();
       usedBy[t.provider] = (usedBy[t.provider] ?? 0) + 1;
-      const { url, init } = t.adapter.request(req, t.model, t.key, opts);
+      const { url, init } = t.adapter.request(req, t.model, t.key, opts, env);
       const timeoutMs = Math.min(req.capability === 'web_search' ? 90_000 : 40_000, Math.max(1000, deadline - Date.now()));
       let res;
       try {
-        res = await timedFetch(fetchImpl, url, init, timeoutMs);
+        res = (t.adapter.invoke && (await t.adapter.invoke(req, t.model, t.key, opts, env))) || (await timedFetch(fetchImpl, url, init, timeoutMs));
       } catch (err) {
         const ms = Date.now() - started;
         const kind = err?.name === 'AbortError' ? 'timeout' : 'network';
