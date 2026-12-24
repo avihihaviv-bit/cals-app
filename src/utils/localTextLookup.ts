@@ -26,6 +26,8 @@ export interface LocalTextMatch {
   note?: string;
   /** True when no amount was typed and the food's typical portion was used. */
   portionAssumed: boolean;
+  /** A generic word mapped to a specific food ("לחם" → white bread), said out loud so the user can correct it. */
+  assumption?: string;
 }
 
 // All keys in normalized form (final letters folded: "שתיים" → "שתיימ").
@@ -33,7 +35,8 @@ const NUMBER_WORDS: Record<string, number> = {
   אחד: 1, אחת: 1, שתיימ: 2, שתי: 2, שני: 2, שניימ: 2, שלוש: 3, שלושה: 3, ארבע: 4, ארבעה: 4, חמש: 5, חמישה: 5, שש: 6, שישה: 6,
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, a: 1, an: 1, חצי: 0.5, half: 0.5,
 };
-const PIECE_WORDS = new Set(['פרוסה', 'פרוסות', 'יחידה', 'יחידות', 'יח', 'חתיכה', 'חתיכות', 'slice', 'slices', 'piece', 'pieces']);
+const SINGLE_PIECE_WORDS = new Set(['פרוסה', 'פרוסת', 'יחידה', 'חתיכה', 'חתיכת', 'slice', 'piece']);
+const PIECE_WORDS = new Set(['פרוסה', 'פרוסות', 'פרוסת', 'יחידה', 'יחידות', 'יח', 'חתיכה', 'חתיכת', 'חתיכות', 'slice', 'slices', 'piece', 'pieces']);
 const FILLER = new Set(['של', 'of', 'כ', 'בערכ', 'about', 'around']);
 /** A singular word typed without a number means one unit ("ביצה" = 1 egg, not a default portion of 2). */
 const SINGULAR_TO_PLURAL: Record<string, string> = { ביצה: 'ביצימ', egg: 'eggs', תמר: 'תמרימ', שקד: 'שקדימ', ענב: 'ענבימ', תות: 'תותימ' };
@@ -42,6 +45,15 @@ const PLURAL_TO_SINGULAR: Record<string, string> = {
 };
 /** Words too generic to auto-complete to one specific food ("טחינה" usually means the prepared sauce, not raw paste). */
 const NO_PREFIX = new Set(['טחינה', 'גבינה', 'חלבונ', 'שוקולד', 'סלט', 'יוגורט', 'לחמ']);
+
+/**
+ * Generic words people type all the time that have one usual meaning in
+ * Israel: answered locally (instantly), with the assumption shown.
+ */
+const USUAL_MEANING: Record<string, { id: string; assumption: string }> = {
+  לחמ: { id: 'white-bread', assumption: 'Plain "לחם" counted as white bread — whole-wheat? write "לחם מלא"' },
+  bread: { id: 'white-bread', assumption: 'Plain "bread" counted as white bread — whole-wheat? write "whole wheat bread"' },
+};
 
 function foodKeys(f: FoodItem): string[] {
   const base = f.name.replace(/\s*\(.*?\)\s*/g, ' ');
@@ -165,26 +177,30 @@ function matchSegment(segment: string, pool: FoodItem[]): LocalTextMatch | null 
   }
   if (!measure && words.length && PIECE_WORDS.has(words[0])) {
     piece = true;
+    // "פרוסת לחם" / "a slice of bread" — a singular unit word with no number means one.
+    if (count === undefined && SINGLE_PIECE_WORDS.has(words[0])) count = 1;
     words = words.slice(1);
   }
   words = words.filter((w) => !FILLER.has(w));
   if (words.some((w) => /\d/.test(w))) return null;
 
   const singularTyped = words.length === 1 && SINGULAR_TO_PLURAL[words[0]] !== undefined;
-  const food = findFood(words, pool);
+  const usual = !findFood(words, pool) ? USUAL_MEANING[words.join(' ')] : undefined;
+  const food = findFood(words, pool) ?? (usual ? pool.find((f) => f.id === usual.id) ?? null : null);
   if (!food) return null;
   const raw = segment.trim();
+  const withAssumption = (m: LocalTextMatch): LocalTextMatch => (usual ? { ...m, assumption: usual.assumption } : m);
 
   if (grams !== undefined) {
     if (grams <= 0 || grams > 3000) return null;
-    return { raw, food, grams: Math.round(grams), portionAssumed: false };
+    return withAssumption({ raw, food, grams: Math.round(grams), portionAssumed: false });
   }
   if (measure) {
     const per = gramsPerMeasure(food, measure);
     if (!per || !count || count <= 0 || count > 20) return null; // no sensible spoon size for this food — ask the AI
     const [one, many] = MEASURE_LABEL[measure];
     const label = count <= 1 ? one : many;
-    return {
+    return withAssumption({
       raw,
       food,
       grams: Math.round(per * count),
@@ -193,7 +209,7 @@ function matchSegment(segment: string, pool: FoodItem[]): LocalTextMatch | null 
       unitGrams: per,
       note: `${fmt(count)} ${label} × ${per} g (standard household measure)`,
       portionAssumed: false,
-    };
+    });
   }
   const pieceOption = pieceOf(food);
   if (count === undefined && singularTyped && pieceOption) count = 1;
@@ -201,7 +217,7 @@ function matchSegment(segment: string, pool: FoodItem[]): LocalTextMatch | null 
     if (count <= 0 || count > 30) return null;
     if (!pieceOption && !piece) return null; // "2 חומוס" — unclear what a unit is; ask the AI
     const unit = pieceOption ?? food.defaultServing;
-    return {
+    return withAssumption({
       raw,
       food,
       grams: Math.round(unit.grams * count),
@@ -210,9 +226,9 @@ function matchSegment(segment: string, pool: FoodItem[]): LocalTextMatch | null 
       unitGrams: unit.grams,
       note: `${fmt(count)} × ${unit.label}`,
       portionAssumed: false,
-    };
+    });
   }
-  return typicalPortion(raw, food);
+  return withAssumption(typicalPortion(raw, food));
 }
 
 export function lookupLocally(text: string): LocalTextMatch[] | null {

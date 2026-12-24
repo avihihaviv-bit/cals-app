@@ -4,14 +4,13 @@ import { Link } from 'react-router-dom';
 import { Info, Plus, TrendingUp } from 'lucide-react';
 import { ExplainPlanModal } from '@/components/dashboard/ExplainPlanModal';
 import { ProgressRing } from '@/components/ui/ProgressRing';
-import { MacroCard } from '@/components/dashboard/MacroCard';
+import { ProgressBar } from '@/components/ui/ProgressBar';
 import { SmartSuggestions } from '@/components/dashboard/SmartSuggestions';
 import { WaterTracker } from '@/components/dashboard/WaterTracker';
 import { ActivityCard } from '@/components/dashboard/ActivityCard';
 import { MealRecommendations } from '@/components/dashboard/MealRecommendations';
 import { DailyAIInsight } from '@/components/dashboard/DailyAIInsight';
 import { WeeklyCheckInCard } from '@/components/dashboard/WeeklyCheckInCard';
-import { DailyTargetsCard } from '@/components/dashboard/DailyTargetsCard';
 import { NaturalnessMixCard } from '@/components/dashboard/NaturalnessMixCard';
 import { MealSection } from '@/components/diary/MealSection';
 import { Button } from '@/components/ui/Button';
@@ -59,34 +58,41 @@ export function DashboardPage() {
         </div>
       </header>
 
-      <WeeklyCheckInCard />
-
-      <DailyTargetsCard targets={targets} />
-
-      {/* Calorie summary */}
-      <div className="flex flex-col items-center rounded-xl2 bg-surface p-6 shadow-card">
-        <div className="mb-4 flex w-full items-center justify-between text-sm">
-          <div className="text-center">
+      {/* One summary card: calories left, then protein / carbs / fat — everything needed at a glance */}
+      <div className="rounded-xl2 bg-surface p-5 shadow-card">
+        <div className="flex w-full items-center justify-between text-sm">
+          <div>
             <p className="font-bold tabular-nums text-fg">{formatKcal(diary.totals.calories)}</p>
-            <p className="text-xs text-muted">🔥 consumed</p>
+            <p className="text-xs text-muted">🔥 eaten</p>
           </div>
-          <div className="text-center">
+          <Link to="/nutrition" className="text-xs font-semibold text-primary-600 hover:underline">
+            My targets →
+          </Link>
+          <div className="text-right">
             <p className="font-bold tabular-nums text-fg">{formatKcal(targets.calories)}</p>
             <p className="text-xs text-muted">🎯 goal</p>
           </div>
         </div>
 
-        <ProgressRing consumed={diary.totals.calories} goal={targets.calories} />
+        <div className="mt-2 flex justify-center">
+          <ProgressRing consumed={diary.totals.calories} goal={targets.calories} />
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <MacroRow emoji="🥩" label="Protein" consumed={diary.totals.proteinG} goal={targets.proteinG} color="#F97316" highlight />
+          <MacroRow emoji="🍚" label="Carbs" consumed={diary.totals.carbsG} goal={targets.carbsG} color="#3B82F6" />
+          <MacroRow emoji="🥑" label="Fat" consumed={diary.totals.fatG} goal={targets.fatG} color="#F59E0B" />
+        </div>
 
         <button
           onClick={() => setExplainOpen(true)}
-          className="mt-3 flex items-center gap-1 text-xs font-medium text-muted hover:text-primary-600"
+          className="mx-auto mt-4 flex items-center gap-1 text-xs font-medium text-muted hover:text-primary-600"
         >
           <Info size={12} />
-          Explain how this was calculated
+          How were my targets calculated?
         </button>
 
-        <Link to="/add" className="mt-4 w-full sm:hidden">
+        <Link to="/add" className="mt-4 block w-full sm:hidden">
           <Button fullWidth size="lg" icon={<Plus size={18} />}>
             Add Food
           </Button>
@@ -95,34 +101,46 @@ export function DashboardPage() {
 
       <ExplainPlanModal open={explainOpen} onClose={() => setExplainOpen(false)} />
 
+      <WeeklyCheckInCard />
+
       <SmartSuggestions totals={diary.totals} targets={targets} hasEntries={diary.entries.length > 0} />
 
       <DailyAIInsight />
 
-      {/* Macros */}
-      <div>
-        <h2 className="mb-2.5 text-sm font-bold text-fg">Macros</h2>
-        <div className="grid grid-cols-3 gap-2.5">
-          <MacroCard emoji="🥩" label="Protein" consumed={diary.totals.proteinG} goal={targets.proteinG} color="#F97316" />
-          <MacroCard emoji="🍚" label="Carbs" consumed={diary.totals.carbsG} goal={targets.carbsG} color="#3B82F6" />
-          <MacroCard emoji="🥑" label="Fat" consumed={diary.totals.fatG} goal={targets.fatG} color="#F59E0B" />
-        </div>
-      </div>
-
-      <NaturalnessMixCard entries={diary.entries} />
-
-      <ActivityCard />
-
-      <WaterTracker />
-
-      <MealRecommendations totals={diary.totals} targets={targets} date={date} />
-
-      {/* Meals */}
+      {/* Meals — what was eaten today comes right after the summary */}
       <div className="space-y-6">
         {MEAL_TYPES.map((mt) => (
           <MealSection key={mt} mealType={mt} entries={diary.byMeal[mt]} totals={diary.mealTotals[mt]} date={date} />
         ))}
       </div>
+
+      <WaterTracker />
+
+      <MealRecommendations totals={diary.totals} targets={targets} date={date} />
+
+      <NaturalnessMixCard entries={diary.entries} />
+
+      <ActivityCard />
+    </div>
+  );
+}
+
+/** One macro: eaten / goal, a bar, and how much is left (or over) — protein shown more prominently. */
+function MacroRow({ emoji, label, consumed, goal, color, highlight }: { emoji: string; label: string; consumed: number; goal: number; color: string; highlight?: boolean }) {
+  const left = Math.round(goal - consumed);
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-2">
+        <p className={`flex items-center gap-1.5 ${highlight ? 'text-sm font-bold' : 'text-xs font-semibold'} text-fg`}>
+          <span>{emoji}</span>
+          {label}
+          <span className="font-semibold tabular-nums text-muted">
+            {Math.round(consumed)} / {Math.round(goal)}g
+          </span>
+        </p>
+        <p className={`text-xs font-semibold tabular-nums ${left >= 0 ? 'text-muted' : 'text-amber-600'}`}>{left >= 0 ? `${left}g left` : `${-left}g over`}</p>
+      </div>
+      <ProgressBar value={consumed} max={goal} color={color} className={highlight ? 'mt-1.5' : 'mt-1'} />
     </div>
   );
 }

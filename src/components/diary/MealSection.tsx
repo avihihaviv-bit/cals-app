@@ -50,7 +50,10 @@ export function MealSection({ mealType, entries, totals, date }: MealSectionProp
         </h3>
         <div className="flex items-center gap-2">
           {mealNaturalness !== null && <NaturalnessBadge score={mealNaturalness} compact />}
-          <span className="text-sm font-semibold tabular-nums text-muted">{Math.round(totals.calories)} kcal</span>
+          <span className="text-sm font-semibold tabular-nums text-muted">
+            {entries.length > 0 && <span className="text-protein">{Math.round(totals.proteinG)}g protein · </span>}
+            {Math.round(totals.calories)} kcal
+          </span>
         </div>
       </div>
 

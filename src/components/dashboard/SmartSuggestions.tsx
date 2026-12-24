@@ -33,15 +33,15 @@ function buildSuggestions(totals: NutritionFacts, targets: MacroTargets, hasEntr
   }
 
   const remainingCalories = targets.calories - totals.calories;
-  if (remainingCalories > 0) {
-    msgs.push(`You have approximately ${Math.round(remainingCalories)} kcal remaining today.`);
-  } else if (remainingCalories < -50) {
+  // "kcal remaining" is already the big number in the summary ring — only speak up when over.
+  if (remainingCalories < -50) {
     msgs.push(`You're about ${Math.round(Math.abs(remainingCalories))} kcal over today's goal — tomorrow's a fresh start.`);
   }
 
   const proteinRatio = targets.proteinG > 0 ? totals.proteinG / targets.proteinG : 1;
-  if (hour >= 14 && proteinRatio < 0.5) {
-    msgs.push(`You're low on protein today — about ${Math.round(targets.proteinG - totals.proteinG)}g left to reach your target.`);
+  // Protein left is already shown on the summary card ("103g left") — a tip here only when it's late and far off.
+  if (hour >= 19 && proteinRatio < 0.5) {
+    msgs.push(`Protein is well behind today — a protein-rich dinner (chicken, fish, eggs, cottage, tofu) would close most of the ${Math.round(targets.proteinG - totals.proteinG)}g gap.`);
   }
 
   const carbsRatio = targets.carbsG > 0 ? totals.carbsG / targets.carbsG : 1;

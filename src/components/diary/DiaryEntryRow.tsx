@@ -29,8 +29,9 @@ export function DiaryEntryRow({ entry }: { entry: DiaryEntry }) {
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
             <span>{entry.servingLabel}</span>
             <span>·</span>
-            <span>
-              P{Math.round(entry.nutrition.proteinG)} C{Math.round(entry.nutrition.carbsG)} F{Math.round(entry.nutrition.fatG)}
+            <span className="tabular-nums">
+              <b className="font-semibold text-protein">{Math.round(entry.nutrition.proteinG)}g protein</b> · {Math.round(entry.nutrition.carbsG)}g carbs ·{' '}
+              {Math.round(entry.nutrition.fatG)}g fat
             </span>
             <DataQualityBadge quality={entry.dataQuality} compact />
             {entry.naturalness && <NaturalnessBadge score={entry.naturalness.score} compact />}

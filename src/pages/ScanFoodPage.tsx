@@ -348,7 +348,8 @@ export function ScanFoodPage() {
         nutrition: c.nutrition,
         dataQuality: isLabel ? 'estimated' : c.matchedLocalFood ? (findFoodById(c.foodId)?.dataQuality ?? 'ai_estimate') : 'ai_estimate',
         source: 'scan',
-        aiConfidence: isLabel ? undefined : c.confidence,
+        // Instant matches from the verified list involved no AI — no "AI" badge for them.
+        aiConfidence: isLabel || scan?.resultSource === 'local' ? undefined : c.confidence,
         naturalness: findFoodById(c.foodId)?.naturalness ?? c.customFood?.naturalness,
       });
       touchRecent({ refId: c.foodId, refType: 'food' });
