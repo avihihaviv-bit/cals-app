@@ -6,7 +6,7 @@ import { cacheGet, cacheSet, fingerprint } from '@/utils/resultCache';
 import { lookupLocally, type LocalTextMatch } from '@/utils/localTextLookup';
 import { pluralizeUnit } from '@/utils/units';
 import { downscaleImage } from '@/utils/resizeImage';
-import { correctionFor, correctionsForPrompt } from '@/utils/scanCorrections';
+import { correctionFor, correctionsForPrompt, portionFactorFor } from '@/utils/scanCorrections';
 import {
   EGG_FOOD_IDS,
   gramsPerMeasure,
@@ -36,6 +36,8 @@ export interface RecognizeOptions {
   fresh?: boolean;
   /** Photos: what the user told us about the meal (counts, hidden oil, what it really is). */
   note?: string;
+  /** Photos: a second photo of the same meal from another angle. */
+  extraImageDataUrl?: string;
 }
 
 export interface FoodRecognitionServiceInterface {
@@ -79,7 +81,7 @@ function normalize(text: string): string {
  * id (it sees the list), which is far more reliable than fuzzy name matching:
  * substring matching used to map e.g. "fried egg" onto boiled eggs.
  */
-function matchLocalFood(name: string, databaseId?: string): FoodItem | undefined {
+function matchLocalFood(name: string, databaseId?: string, hebrewName?: string): FoodItem | undefined {
   if (databaseId) {
     // Built-in foods first, then the user's own saved foods (a product they scanned, a food they logged before).
     const byId = findFoodById(databaseId);
@@ -89,6 +91,12 @@ function matchLocalFood(name: string, databaseId?: string): FoodItem | undefined
   if (!q) return undefined;
   const exact = FOODS.find((f) => normalize(f.name) === q || (f.nameHe && f.nameHe === name.trim()));
   if (exact) return exact;
+  // The AI's Hebrew name exactly equal to a verified entry's ("חזה עוף", "חומוס") is the same food — use the verified values.
+  const he = hebrewName?.trim();
+  if (he) {
+    const byHe = FOODS.filter((f) => f.nameHe === he);
+    if (byHe.length === 1) return byHe[0];
+  }
   // "1-egg omelette", "Fried eggs": plain egg dishes map to the verified entry (mixed ones like "omelette with cheese" don't).
   const eggId = plainEggDishId(name);
   if (eggId) return FOODS.find((f) => f.id === eggId);
@@ -346,7 +354,7 @@ export function foodFromAlternative(alt: FoodAlternative, grams: number): FoodIt
 }
 
 function buildCandidate(item: RawAnalysisItem, kind: 'photo' | 'text'): ScannedFoodCandidate {
-  const localFood = matchLocalFood(item.bestGuessName, item.databaseId);
+  const localFood = matchLocalFood(item.bestGuessName, item.databaseId, item.hebrewName);
   const per100g: NutritionFacts = localFood
     ? localFood.per100g
     : reconcileCalories({
@@ -356,7 +364,17 @@ function buildCandidate(item: RawAnalysisItem, kind: 'photo' | 'text'): ScannedF
         fatG: SAFE_NUM(item.per100gFatG),
       });
 
-  const amount = resolveAmount(item, localFood, kind);
+  const aiAmount = resolveAmount(item, localFood, kind);
+  // Learned habit: this user has corrected the AI's estimate for this food the same way at least twice — start from their usual amount.
+  // Only for a pure visual estimate, never for counted eggs, spoons or a weight the user gave.
+  const factor = kind === 'photo' && aiAmount.range && !aiAmount.unitCount && !aiAmount.measure ? portionFactorFor(item.bestGuessName) : undefined;
+  const amount: AmountResolution = factor
+    ? {
+        grams: roundGrams(aiAmount.grams * factor),
+        range: [roundGrams(aiAmount.range![0] * factor), roundGrams(aiAmount.range![1] * factor)],
+        note: `Adjusted ×${factor.toFixed(1)} to how much you usually have (the AI saw ~${aiAmount.grams} g)`,
+      }
+    : aiAmount;
   const grams = Math.max(1, Math.min(3000, amount.grams));
 
   const confidence = Math.max(0, Math.min(100, Math.round(item.identificationConfidence ?? 0)));
@@ -385,6 +403,7 @@ function buildCandidate(item: RawAnalysisItem, kind: 'photo' | 'text'): ScannedF
     alternatives: kind === 'photo' || !identificationCertain ? alternativesFor(item, localFood) : undefined,
     suggestedDetails: kind === 'photo' ? suggestionsFrom(item) : undefined,
     aiName: item.bestGuessName,
+    aiGrams: kind === 'photo' && !amount.unitCount && !amount.measure ? aiAmount.grams : undefined,
     matchedLocalFood: !!localFood,
     nutritionSource: localFood?.source ?? (item.referenceFood ? `AI estimate · based on ${item.referenceFood}` : 'AI estimate'),
     boundingBox: kind === 'photo' ? boxFrom(item) : undefined,
@@ -450,7 +469,12 @@ class RealFoodRecognitionService implements FoodRecognitionServiceInterface {
     let data: RawAnalysisResponse;
     const apiKey = getAiAccessKey();
     const note = opts.note?.trim() ?? '';
-    const key = cacheKey('photo', note ? `${base64Data}|${note}` : base64Data);
+    let extraImage: { mediaType: string; base64Data: string } | undefined;
+    if (opts.extraImageDataUrl) {
+      const extra = (await downscaleImage(opts.extraImageDataUrl)).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (extra) extraImage = { mediaType: extra[1], base64Data: extra[2] };
+    }
+    const key = cacheKey('photo', [base64Data, note, extraImage?.base64Data ?? ''].join('|'));
     const remembered = opts.fresh ? undefined : cacheGet<RawAnalysisResponse>(key);
     let resultSource: ScanResult['resultSource'] = 'ai';
     let firstModel: string | undefined;
@@ -461,13 +485,13 @@ class RealFoodRecognitionService implements FoodRecognitionServiceInterface {
     } else if (apiKey) {
       try {
         const started = Date.now();
-        data = await analyzeFoodPhoto(apiKey, mediaType, base64Data, databaseForAI(), { note, corrections: correctionsForPrompt() });
+        data = await analyzeFoodPhoto(apiKey, mediaType, base64Data, databaseForAI(), { note, corrections: correctionsForPrompt(), extraImage });
         firstModel = getLastModelUsed() ?? undefined;
         // Hard photo (the AI isn't sure what something is): ask the strongest available model for a second opinion and keep the surer answer.
         const unsure = (data.items ?? []).some((i) => (i.identificationConfidence ?? 100) < SECOND_OPINION_BELOW);
         if (unsure && data.isFood !== false && !data.unusable && Date.now() - started < 25_000) {
           try {
-            const second = await analyzeFoodPhoto(apiKey, mediaType, base64Data, databaseForAI(), { note, corrections: correctionsForPrompt(), secondOpinion: true });
+            const second = await analyzeFoodPhoto(apiKey, mediaType, base64Data, databaseForAI(), { note, corrections: correctionsForPrompt(), secondOpinion: true, extraImage });
             const secondModel = getLastModelUsed() ?? undefined;
             if (second.isFood !== false && second.items?.length && meanConfidence(second) > meanConfidence(data)) {
               data = second;

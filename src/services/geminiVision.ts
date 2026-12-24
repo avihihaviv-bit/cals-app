@@ -698,6 +698,8 @@ export interface PhotoContext {
   corrections?: string;
   /** A hard photo: ask the strongest available model for a second opinion. */
   secondOpinion?: boolean;
+  /** The same meal from another angle (e.g. the side), for judging height and volume. */
+  extraImage?: { mediaType: string; base64Data: string };
 }
 
 /** Analyzes a food photo, plus anything the user added about it. */
@@ -710,12 +712,20 @@ export function analyzeFoodPhoto(
 ): Promise<RawAnalysisResponse> {
   let systemPrompt = withDatabase(SYSTEM_PROMPT, database);
   if (context.corrections) {
-    systemPrompt += `\n\nThis user corrected your identifications before. When a photo looks like one of these cases, weigh the correction (a strong hint, not a rule):\n${context.corrections}`;
+    systemPrompt += `\n\nThis user corrected you before (what foods were, and how much was there). When a photo looks like one of these cases, weigh the correction (a strong hint, not a rule):\n${context.corrections}`;
   }
   const parts: unknown[] = [
     { inline_data: { mime_type: mediaType, data: base64Data } },
     { text: 'Analyze this food photo following your protocol.' },
   ];
+  if (context.extraImage) {
+    parts.push(
+      { inline_data: { mime_type: context.extraImage.mediaType, data: context.extraImage.base64Data } },
+      {
+        text: 'The second photo is the SAME meal from another angle. Use both to judge height, depth and how much food there really is; list every item once (not once per photo); box2d refers to the FIRST photo.',
+      },
+    );
+  }
   const note = context.note?.trim();
   if (note) {
     parts.push({

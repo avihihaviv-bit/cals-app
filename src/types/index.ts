@@ -303,6 +303,8 @@ export interface ScannedFoodCandidate {
   suggestedDetails?: SuggestedDetail[];
   /** The AI's original name for this item — kept so a correction can be remembered for next time. */
   aiName?: string;
+  /** The AI's own photo estimate in grams (before the user changed it) — to learn this user's portion habits. */
+  aiGrams?: number;
   /** For foods not in the built-in database: the food record to save into "My foods" when this is logged, so it can be found and re-logged later. */
   customFood?: FoodItem;
 }

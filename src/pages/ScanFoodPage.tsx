@@ -20,7 +20,7 @@ import { ScanCoachOpinion } from '@/components/food/ScanCoachOpinion';
 import { calculateNutrition, sumNutrition } from '@/utils/nutritionCalculator';
 import { findFoodById } from '@/data/foods';
 import { pluralizeUnit } from '@/utils/units';
-import { rememberCorrection } from '@/utils/scanCorrections';
+import { rememberCorrection, rememberPortion } from '@/utils/scanCorrections';
 import { HIDDEN_INGREDIENT_DEFS, hiddenIngredientNutrition } from '@/utils/hiddenIngredients';
 import { generateId } from '@/utils/id';
 import type { FoodAlternative, FoodItem, HiddenIngredientEntry, MealType, NutritionFacts, ScanResult, ScannedFoodCandidate, SuggestedDetail } from '@/types';
@@ -70,6 +70,9 @@ export function ScanFoodPage() {
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [imageRatio, setImageRatio] = useState(4 / 3);
   const [manualOpen, setManualOpen] = useState(false);
+  /** Optional second photo of the same meal from another angle (judges height/volume better). */
+  const [extraPhoto, setExtraPhoto] = useState<string | null>(null);
+  const extraInputRef = useRef<HTMLInputElement>(null);
   const isLabel = scan?.inputKind === 'label' || (stage === 'analyzing' && labelMode);
 
   // Arriving with ?text= (from food search or the AI chat) looks it up right away.
@@ -86,8 +89,9 @@ export function ScanFoodPage() {
     reader.onload = () => {
       const dataUrl = reader.result as string;
       setImageDataUrl(dataUrl);
+      setExtraPhoto(null); // a new meal: the old second angle doesn't belong to it
       if (asLabel) runLabel(dataUrl);
-      else runRecognition(dataUrl);
+      else runRecognition(dataUrl, false, photoNote, null);
     };
     reader.readAsDataURL(file);
   }
@@ -150,11 +154,22 @@ export function ScanFoodPage() {
     }
   }
 
-  async function runRecognition(dataUrl: string, fresh = false, note = photoNote) {
+  async function runRecognition(dataUrl: string, fresh = false, note = photoNote, extra: string | null = extraPhoto) {
     setLabelMode(false);
     setFixNoteOpen(false);
     setHighlightId(null);
-    await track(() => foodRecognitionService.recognize(dataUrl, { fresh, note }));
+    await track(() => foodRecognitionService.recognize(dataUrl, { fresh, note, extraImageDataUrl: extra ?? undefined }));
+  }
+
+  function addSecondAngle(file: File | undefined) {
+    if (!file || !imageDataUrl) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = reader.result as string;
+      setExtraPhoto(url);
+      void runRecognition(imageDataUrl, true, photoNote, url);
+    };
+    reader.readAsDataURL(file);
   }
 
   /** Box tapped on the photo ↔ card: highlight both and bring the other into view. */
@@ -321,6 +336,7 @@ export function ScanFoodPage() {
     setCandidates([]);
     setSwapSearchFor(null);
     setManualOpen(false);
+    setExtraPhoto(null);
   }
 
   function confirmAdd() {
@@ -328,6 +344,8 @@ export function ScanFoodPage() {
     const newFoods = candidates.filter((c) => !c.matchedLocalFood && c.customFood).map((c) => c.customFood!);
     if (newFoods.length > 0) saveCustomFoods(newFoods);
     for (const c of candidates) {
+      // Learn this user's portions: they changed the AI's photo estimate for this food.
+      if (!isText && !isLabel && c.aiGrams) rememberPortion(c.aiName ?? c.name, c.aiGrams, c.estimatedGrams);
       const quantityLabel = isLabel
         ? `${c.estimatedGrams}g`
         : c.unitCount && c.unitLabel
@@ -881,6 +899,38 @@ export function ScanFoodPage() {
               })}
             </div>
           </div>
+
+          {imageDataUrl && !isLabel && (
+            <div className="flex items-center gap-3 rounded-xl2 bg-surface p-4 shadow-card">
+              {extraPhoto ? (
+                <img src={extraPhoto} alt="Second angle" className="h-12 w-12 shrink-0 rounded-lg object-cover" />
+              ) : (
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-primary-50 text-xl">📐</span>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-fg">{extraPhoto ? 'Analyzed with 2 angles' : 'Amounts look off?'}</p>
+                <p className="text-xs text-muted">
+                  {extraPhoto
+                    ? 'The AI used both photos to judge how much there is.'
+                    : 'Add a photo from the side — height and depth are hard to see from above.'}
+                </p>
+              </div>
+              <button onClick={() => extraInputRef.current?.click()} className="shrink-0 text-xs font-semibold text-primary-700">
+                {extraPhoto ? 'Replace' : 'Add angle'}
+              </button>
+              <input
+                ref={extraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  addSecondAngle(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+          )}
 
           {imageDataUrl && !isLabel && (
             <div className="rounded-xl2 bg-surface p-4 shadow-card">
